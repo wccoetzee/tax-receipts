@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tax Receipts</title>
+  <meta name="description" content="Snap receipts, sort them into ATO buckets, and keep one live Google Sheet for your accountant.">
+  <meta name="theme-color" content="#0f5c8c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Tax Receipts">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="stylesheet" href="styles.css">
+  <script src="vendor/jspdf.umd.min.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-btn" id="backBtn" hidden aria-label="Back">‹</button>
+    <h1>Tax Receipts</h1>
+    <span class="demo-badge" id="demoBadge" hidden>DEMO</span>
+    <button class="icon-btn" id="settingsBtn" hidden aria-label="Settings">⚙</button>
+  </header>
+
+  <main>
+    <!-- Sign in -->
+    <section id="screen-signin" class="screen" hidden>
+      <div class="card center">
+        <h2>Sign in with Google</h2>
+        <p>Your records are saved in your own Google Drive, in a folder called <b>Tax Receipts</b>. The app can only see the files it creates there, nothing else in your Drive.</p>
+        <button class="btn primary big" id="signinBtn">Sign in with Google</button>
+        <p class="small muted" id="signinMsg"></p>
+        <p class="small"><a href="?demo=1">Try the demo first (no sign-in)</a></p>
+      </div>
+    </section>
+
+    <!-- Home -->
+    <section id="screen-home" class="screen" hidden>
+      <div class="actions">
+        <label class="btn primary big" for="cameraInput">📷 Scan a receipt</label>
+        <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
+        <label class="btn big" for="fileInput">🖼 Choose photo or file</label>
+        <input type="file" id="fileInput" accept="image/*" multiple hidden>
+        <button class="btn big" id="manualBtn">✍ Add without a photo</button>
+      </div>
+      <div id="setupNudge" class="card warn" hidden></div>
+      <div class="card">
+        <div class="row-between"><h2>This financial year</h2><button class="btn small" id="refreshBtn">↻ Refresh</button></div>
+        <div id="totals" class="totals"></div>
+      </div>
+      <div class="card">
+        <h2>Your records</h2>
+        <div class="link-row">
+          <a class="btn" id="sheetLink" target="_blank" rel="noopener">Open Google Sheet</a>
+          <a class="btn" id="folderLink" target="_blank" rel="noopener">Open Drive folder</a>
+          <button class="btn" id="xlsxBtn">Excel copy (.xlsx)</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Recent items</h2>
+        <div id="recent" class="recent"></div>
+      </div>
+    </section>
+
+    <!-- Capture: photos of one receipt -->
+    <section id="screen-capture" class="screen" hidden>
+      <div class="card">
+        <h2>Photos of this receipt</h2>
+        <p class="small muted">Long receipt? Add a photo for each part. They are saved together as one PDF.</p>
+        <div id="thumbs" class="thumbs"></div>
+        <div class="link-row">
+          <label class="btn" for="cameraInput2">📷 Add another page</label>
+          <input type="file" id="cameraInput2" accept="image/*" capture="environment" hidden>
+          <label class="btn" for="fileInput2">🖼 Add from files</label>
+          <input type="file" id="fileInput2" accept="image/*" multiple hidden>
+        </div>
+        <label class="check"><input type="checkbox" id="scanToggle" checked> Clean up like a document scanner</label>
+        <label class="field">Anything the AI should know? (optional)
+          <input type="text" id="hintInput" placeholder="e.g. bought for a client job, or work boots">
+        </label>
+      </div>
+      <div class="sticky-actions">
+        <button class="btn" id="cancelCapture">Cancel</button>
+        <button class="btn primary" id="readBtn">Read receipt ›</button>
+      </div>
+    </section>
+
+    <!-- Review: per-item questions and categories -->
+    <section id="screen-review" class="screen" hidden>
+      <div id="reviewNotice" class="card warn" hidden></div>
+      <div class="card">
+        <h2>Receipt details</h2>
+        <div class="grid2">
+          <label class="field">Supplier<input type="text" id="rSupplier"></label>
+          <label class="field">Date<input type="date" id="rDate"></label>
+          <label class="field">Total (inc GST)<input type="number" step="0.01" inputmode="decimal" id="rTotal"></label>
+          <label class="field">GST<input type="number" step="0.01" inputmode="decimal" id="rGst"></label>
+          <label class="field">Supplier ABN<input type="text" id="rAbn"></label>
+          <label class="field">Person<select id="rPerson"></select></label>
+        </div>
+        <p class="small" id="sumCheck"></p>
+      </div>
+      <div id="items"></div>
+      <button class="btn" id="addItemBtn">+ Add an item</button>
+      <div class="sticky-actions">
+        <button class="btn" id="cancelReview">Discard</button>
+        <button class="btn primary" id="saveBtn">Save to Google Sheet</button>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section id="screen-settings" class="screen" hidden>
+      <div class="card">
+        <h2>About you (shared by all your devices)</h2>
+        <p class="small muted">Saved in the Settings tab of your Google Sheet. The AI uses this to sort your spending.</p>
+        <label class="field">Your job (employee)<input type="text" id="sJob" placeholder="e.g. Maintenance planner at a mine site"></label>
+        <label class="field">Your ABN side business<input type="text" id="sBusiness" placeholder="e.g. Web design for small businesses"></label>
+        <label class="field">Things your employer pays back<input type="text" id="sReimbursed" placeholder="e.g. PPE, phone plan"></label>
+        <label class="check"><input type="checkbox" id="sGst"> My ABN is registered for GST</label>
+        <label class="field">People (comma separated)<input type="text" id="sPeople"></label>
+        <button class="btn primary" id="saveSettingsBtn">Save</button>
+      </div>
+      <div class="card">
+        <h2>AI receipt reading (this device only)</h2>
+        <p class="small muted">Your Claude API key is stored only on this device. Without a key you can still add receipts by hand.</p>
+        <label class="field">Claude API key<input type="password" id="sKey" autocomplete="off" placeholder="sk-ant-..."></label>
+        <label class="field">AI model<select id="sModel"></select></label>
+        <label class="field">This device's usual person<select id="sDefaultPerson"></select></label>
+        <button class="btn primary" id="saveDeviceBtn">Save on this device</button>
+      </div>
+      <div class="card">
+        <h2>Account</h2>
+        <p class="small" id="accountInfo"></p>
+        <button class="btn" id="signoutBtn">Sign out</button>
+      </div>
+      <p class="small muted center">General information only, not tax advice. Your registered tax agent makes the final call.</p>
+    </section>
+  </main>
+
+  <div id="busy" class="busy" hidden><div class="spinner"></div><p id="busyMsg">Working…</p></div>
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>
