@@ -1,7 +1,7 @@
 // Service worker: makes the app installable and lets it open quickly.
 // Network first, so a new version on GitHub Pages is picked up the next time you open the app online.
 // Google and Claude API calls are never cached.
-const CACHE = "tax-receipts-v1";
+const CACHE = "tax-receipts-v2";
 const SHELL = ["./", "index.html", "styles.css", "manifest.webmanifest", "js/app.js", "js/google.js", "js/ai.js",
   "js/categories.js", "js/rules.js", "js/image.js", "js/store.js", "js/config.js", "js/demo.js",
   "vendor/anthropic-sdk.mjs", "vendor/jspdf.umd.min.js", "icons/icon-192.png", "icons/icon-512.png"];

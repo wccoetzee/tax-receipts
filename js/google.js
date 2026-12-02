@@ -15,6 +15,8 @@ const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 
 export class AuthError extends Error {}
+// No internet (or Google could not be reached). Receipts are then kept on the device.
+export class OfflineError extends Error {}
 
 // Column layout of the Transactions tab. Order matters: rows are written in this order.
 export const HEADERS = [
@@ -91,7 +93,12 @@ export function signOut() {
 async function gfetch(url, opts = {}) {
   const t = token();
   if (!t || t.expires_at < Date.now() + 30000) throw new AuthError("Google sign-in expired");
-  const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + t.access_token } });
+  let res;
+  try {
+    res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + t.access_token } });
+  } catch {
+    throw new OfflineError("No internet connection, so Google could not be reached.");
+  }
   if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); throw new AuthError("Google sign-in expired"); }
   if (!res.ok) {
     let msg = res.status + " " + res.statusText;
@@ -135,7 +142,7 @@ export async function init() {
     try {
       const f = await gjson(`${DRIVE}/files/${ids.sheetId}?fields=id,trashed`);
       if (!f.trashed) return ids;
-    } catch (e) { if (e instanceof AuthError) throw e; }
+    } catch (e) { if (e instanceof AuthError || e instanceof OfflineError) throw e; }
   }
   const root = await findOrCreateFolder(CONFIG.APP_FOLDER_NAME, null, "root");
   const receipts = await findOrCreateFolder("Receipts", root.id, "receipts");
@@ -152,7 +159,7 @@ export async function init() {
   return ids;
 }
 
-function ids() { return JSON.parse(localStorage.getItem(IDS_KEY)); }
+function ids() { try { return JSON.parse(localStorage.getItem(IDS_KEY)); } catch { return null; } }
 
 async function createSpreadsheet(parentId) {
   const file = await gjson(`${DRIVE}/files?fields=id`, jsonBody({
@@ -236,6 +243,13 @@ export async function listRecent(limit = 40) {
   return rows.reverse().slice(0, limit);
 }
 
+// True if rows with this Receipt ID are already in the Sheet. Used when retrying an upload
+// whose connection dropped, so the same receipt is never added twice.
+export async function hasReceipt(receiptId) {
+  const r = await gjson(`${SHEETS}/${ids().sheetId}/values/${encodeURIComponent("Transactions!Q2:Q")}`);
+  return (r.values || []).some((row) => row[0] === receiptId);
+}
+
 export async function totals() {
   const r = await gjson(`${SHEETS}/${ids().sheetId}/values/${encodeURIComponent("Transactions!A2:L")}?valueRenderOption=UNFORMATTED_VALUE`);
   return r.values || [];
@@ -298,7 +312,10 @@ export async function exportXlsx() {
   return { blob, name };
 }
 
+// True once this device has opened the records at least once (needed to work offline).
+export function isSetUp() { return !!ids()?.sheetId; }
+
 export function links() {
-  const i = ids();
+  const i = ids() || {};
   return { sheetUrl: i.sheetUrl, folderUrl: i.folderUrl, email: i.email };
 }

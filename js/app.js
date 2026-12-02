@@ -1,7 +1,7 @@
 import { CONFIG } from "./config.js";
 import { CATEGORIES, CATEGORY_BY_ID, BUCKETS, financialYear } from "./categories.js";
 import { loadImage, processImage, canvasToBlob, aiBase64, makePdf } from "./image.js";
-import { saveDraft, loadDraft, clearDraft } from "./store.js";
+import { saveDraft, loadDraft, clearDraft, queuePut, queueAll, queueDelete, keepStorage } from "./store.js";
 
 const DEMO = new URLSearchParams(location.search).has("demo");
 const G = DEMO ? await import("./demo.js") : await import("./google.js");
@@ -22,6 +22,12 @@ const device = {
 let settings = { job: "", business: "", gst: false, reimbursed: "", people: "" };
 let draft = null; // { photos: [{ blob, rotate }], scan, hint, step, review, fileId, fileUrl }
 let saveArmed = false;
+let needSignin = false; // receipts are waiting but the Google sign-in has run out
+let syncing = false;
+
+const online = () => DEMO || navigator.onLine;
+const cachedSettings = () => { try { return JSON.parse(localStorage.getItem("tr.settings")) || settings; } catch { return settings; } };
+const cacheSettings = (s) => { try { localStorage.setItem("tr.settings", JSON.stringify(s)); } catch {} };
 
 // ---------- UI helpers ----------
 
@@ -47,6 +53,7 @@ async function handleError(e) {
     showSignin("Google sign-in lasts one hour, then needs a quick renew. Tap the button. Anything you were working on is kept.");
     return;
   }
+  if (e instanceof G.OfflineError) { updateNetUi(); toast("You're offline. Anything you save is kept on this device and uploads when you're back online."); return; }
   console.error(e);
   toast(e.message || String(e), true);
 }
@@ -90,10 +97,15 @@ async function goHome() {
   if (!settings.job || !settings.business) missing.push("describe your job and your ABN business so the sorting is accurate");
   $("setupNudge").hidden = !missing.length;
   $("setupNudge").innerHTML = missing.length ? `<b>Finish setup in ⚙ Settings:</b> ${missing.map(esc).join("; ")}.` : "";
+  renderOutbox();
   await refreshLists();
 }
 
 async function refreshLists() {
+  if (!online()) {
+    $("totals").innerHTML = `<p class="muted small">You're offline. Totals and recent items update when you're back online.</p>`;
+    return;
+  }
   try {
     const [rows, recent] = await Promise.all([G.totals(), G.listRecent(30)]);
     const fy = "FY" + financialYear(today());
@@ -122,7 +134,11 @@ async function refreshLists() {
 
 $("refreshBtn").onclick = refreshLists;
 // "Live" across devices: re-read the Sheet whenever you come back to the app.
-document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("screen-home").hidden) refreshLists(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (!$("screen-home").hidden) refreshLists();
+  syncQueue();
+});
 
 $("xlsxBtn").onclick = async () => {
   try {
@@ -171,6 +187,8 @@ async function renderCapture() {
     } catch (e) { toast(e.message, true); }
   }
   $("readBtn").disabled = !draft.photos.length;
+  $("laterBtn").disabled = !draft.photos.length;
+  updateNetUi();
 }
 
 $("thumbs").addEventListener("click", async (ev) => {
@@ -184,15 +202,30 @@ $("scanToggle").onchange = async () => { draft.scan = $("scanToggle").checked; a
 $("hintInput").onchange = () => { draft.hint = $("hintInput").value; saveDraft(draft); };
 $("cancelCapture").onclick = discardDraft;
 
-async function fullCanvases() {
+async function fullCanvases(d = draft) {
   const out = [];
-  for (const p of draft.photos) out.push(processImage(await loadImage(p.blob), { rotate: p.rotate, scan: draft.scan !== false }));
+  for (const p of d.photos) out.push(processImage(await loadImage(p.blob), { rotate: p.rotate, scan: d.scan !== false }));
   return out;
 }
+
+// "Save for later": keep the photos on this device. The AI reads them when you open them again online.
+$("laterBtn").onclick = async () => {
+  draft.hint = $("hintInput").value;
+  try {
+    await queuePut({ id: "Q" + Date.now() + uid(), created: Date.now(), state: "toread", draft: { photos: draft.photos, scan: draft.scan, hint: draft.hint } });
+  } catch (e) { return toast("Could not save on this device: " + (e.message || e), true); }
+  draft = null; await clearDraft();
+  toast("Kept on this device. Open it from the home screen to read it when you're online.");
+  goHome();
+};
 
 $("readBtn").onclick = async () => {
   draft.hint = $("hintInput").value;
   const d = device.get();
+  if (!online()) {
+    startReview(null);
+    return;
+  }
   if (!DEMO && !d.apiKey) {
     toast("No Claude API key on this device, so please fill in the items yourself (or add a key in Settings).");
     startReview(null);
@@ -253,6 +286,7 @@ function renderReview() {
   const notes = [];
   if (r.ai && !r.legible) notes.push("The AI could not read this photo well. Check every field, or retake the photo.");
   if (r.notes) notes.push("AI note: " + r.notes);
+  if (!online()) notes.push("You're offline. Fill in the items and tap Save: the receipt is kept on this device and uploads by itself when you're back online.");
   if (!r.ai) notes.push(draft.photos.length ? "Fill in the items from your photo. Each item gets its own category." : "No photo: fill in the details by hand. Keep the paper receipt or email as your record.");
   $("reviewNotice").hidden = !notes.length;
   $("reviewNotice").innerHTML = notes.map(esc).join("<br>");
@@ -363,50 +397,166 @@ $("saveBtn").onclick = async () => {
     toast(`${open.length} question(s) not answered. If you save now, those items go to "Ask accountant". Tap Save anyway to continue.`);
     return;
   }
+  draft.receiptId = draft.receiptId || newReceiptId(r.date);
+  if (!online()) return keepForLater();
   if (!DEMO && G.minutesLeft() < 5) {
     await saveDraft(draft);
     showSignin("Your Google sign-in is about to expire. Tap the button to renew it, then tap Save again. Your receipt is kept.");
     return;
   }
   try {
-    const fy = financialYear(r.date);
-    const receiptId = "R" + r.date.replace(/-/g, "") + "-" + uid().slice(0, 4).toUpperCase();
-    draft.receiptId = draft.receiptId || receiptId;
-    if (draft.photos.length && !draft.fileId) {
-      busy("Making the PDF…");
-      const pdf = makePdf(await fullCanvases());
-      busy("Uploading to Google Drive…");
-      const folder = await G.receiptsFolderFor(fy);
-      const name = safeName(`${r.date} ${r.supplier} ${money(r.total || 0)} ${draft.receiptId}`) + ".pdf";
-      const f = await G.uploadFile(pdf, name, folder);
-      draft.fileId = f.id;
-      draft.fileUrl = DEMO ? f.webViewLink : `https://drive.google.com/file/d/${f.id}/view`;
-      await saveDraft(draft); // if the next step fails, a retry will not upload a second copy
-    }
-    busy("Adding to your Google Sheet…");
-    const added = new Date().toISOString().replace("T", " ").slice(0, 16) + " " + (navigator.userAgentData?.platform || navigator.platform || "");
-    const lines = r.items.filter((it) => it.description.trim() || it.amount).map((it, n) => {
-      const unanswered = it.question && !it.answer;
-      const cat = unanswered ? CATEGORY_BY_ID.ask_accountant : CATEGORY_BY_ID[it.cat];
-      const notes = [];
-      if (it.reason) notes.push("AI: " + it.reason);
-      if (it.question) notes.push(`Q: ${it.question} A: ${it.answer || "not answered"}`);
-      if (unanswered) notes.push("Best guess was " + CATEGORY_BY_ID[it.cat].label + " at " + it.pct + "%");
-      return {
-        date: r.date, fy: "FY" + fy, supplier: r.supplier.trim(), item: it.description.trim() || "(item)",
-        amount: round2(it.amount), gst: round2(it.gst), categoryLabel: cat.label, bucket: BUCKETS[cat.bucket], ret: cat.ret,
-        pct: unanswered ? 0 : it.pct, ask: unanswered || it.flag || cat.id === "ask_accountant", notes: notes.join(" | "),
-        fileUrl: draft.fileUrl || "", fileId: draft.fileId || "", person: r.person, abn: r.abn,
-        receiptId: draft.receiptId, lineId: draft.receiptId + "-" + (n + 1), added,
-      };
-    });
-    await G.appendLines(lines);
+    const n = await uploadReceipt(draft, (d) => saveDraft(d), true);
     idle();
     draft = null; await clearDraft();
-    toast(`Saved ${lines.length} item(s).`);
+    toast(`Saved ${n} item(s).`);
     goHome();
-  } catch (e) { handleError(e); }
+  } catch (e) {
+    if (e instanceof G.OfflineError) { idle(); return keepForLater(); }
+    handleError(e);
+  }
 };
+
+function newReceiptId(date) { return "R" + date.replace(/-/g, "") + "-" + uid().slice(0, 4).toUpperCase(); }
+
+// The connection is gone: keep the finished receipt on this device. It uploads by itself later.
+async function keepForLater() {
+  try {
+    await queuePut({ id: "Q" + Date.now() + uid(), created: Date.now(), state: "ready", draft });
+  } catch (e) { return toast("Could not save on this device, so please keep this screen open and try again online. (" + (e.message || e) + ")", true); }
+  draft = null; await clearDraft();
+  toast("You're offline, so it's saved on this device. It uploads by itself when you're back online.");
+  goHome();
+}
+
+// Uploads one finished receipt: PDF to Drive, then one row per item to the Sheet.
+// Safe to retry: the PDF is never uploaded twice, and rows are never added twice.
+async function uploadReceipt(d, persist, showBusy) {
+  const r = d.review;
+  const step = (m) => showBusy && busy(m);
+  const fy = financialYear(r.date);
+  d.receiptId = d.receiptId || newReceiptId(r.date);
+  if (d.photos.length && !d.fileId) {
+    step("Making the PDF…");
+    const pdf = makePdf(await fullCanvases(d));
+    step("Uploading to Google Drive…");
+    const folder = await G.receiptsFolderFor(fy);
+    const name = safeName(`${r.date} ${r.supplier} ${money(r.total || 0)} ${d.receiptId}`) + ".pdf";
+    const f = await G.uploadFile(pdf, name, folder);
+    d.fileId = f.id;
+    d.fileUrl = DEMO ? f.webViewLink : `https://drive.google.com/file/d/${f.id}/view`;
+    await persist(d); // if the next step fails, a retry will not upload a second copy
+  }
+  step("Adding to your Google Sheet…");
+  const added = new Date().toISOString().replace("T", " ").slice(0, 16) + " " + (navigator.userAgentData?.platform || navigator.platform || "");
+  const lines = r.items.filter((it) => it.description.trim() || it.amount).map((it, n) => {
+    const unanswered = it.question && !it.answer;
+    const cat = unanswered ? CATEGORY_BY_ID.ask_accountant : CATEGORY_BY_ID[it.cat];
+    const notes = [];
+    if (it.reason) notes.push("AI: " + it.reason);
+    if (it.question) notes.push(`Q: ${it.question} A: ${it.answer || "not answered"}`);
+    if (unanswered) notes.push("Best guess was " + CATEGORY_BY_ID[it.cat].label + " at " + it.pct + "%");
+    return {
+      date: r.date, fy: "FY" + fy, supplier: r.supplier.trim(), item: it.description.trim() || "(item)",
+      amount: round2(it.amount), gst: round2(it.gst), categoryLabel: cat.label, bucket: BUCKETS[cat.bucket], ret: cat.ret,
+      pct: unanswered ? 0 : it.pct, ask: unanswered || it.flag || cat.id === "ask_accountant", notes: notes.join(" | "),
+      fileUrl: d.fileUrl || "", fileId: d.fileId || "", person: r.person, abn: r.abn,
+      receiptId: d.receiptId, lineId: d.receiptId + "-" + (n + 1), added,
+    };
+  });
+  // If an earlier try was cut off after Google got the rows, don't add them again.
+  if (d.appendTried && await G.hasReceipt(d.receiptId)) return lines.length;
+  d.appendTried = true; await persist(d);
+  await G.appendLines(lines);
+  return lines.length;
+}
+
+// ---------- Offline: receipts kept on this device ----------
+
+function updateNetUi() {
+  const off = !online();
+  $("offlineBadge").hidden = !off;
+  $("captureOffline").hidden = !off;
+  $("readBtn").textContent = off ? "Fill in by hand ›" : "Read receipt ›";
+  $("laterBtn").classList.toggle("primary", off);
+  $("readBtn").classList.toggle("primary", !off);
+}
+
+async function renderOutbox() {
+  const box = $("outbox");
+  const list = await queueAll();
+  box.hidden = !list.length;
+  if (!list.length) return;
+  const off = !online();
+  const head = off ? "📴 You're offline. These upload when you're back online."
+    : needSignin ? "Your Google sign-in has run out. Sign in to upload these."
+    : syncing ? "Uploading…" : "Waiting on this device.";
+  box.innerHTML = `<h2>Saved on this device (${list.length})</h2><p class="small">${esc(head)}</p>
+    ${needSignin && !off ? `<button class="btn primary" data-q="signin">Sign in to upload</button>` : ""}
+    ${list.map((e) => {
+      const r = e.draft.review;
+      const when = new Date(e.created).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+      const label = e.state === "ready"
+        ? `${esc(r.supplier)}, ${money(r.total || r.items.reduce((a, it) => a + (Number(it.amount) || 0), 0))} (${esc(r.date)}): ready to upload`
+        : `📷 Photo taken ${esc(when)} (${e.draft.photos.length} page${e.draft.photos.length > 1 ? "s" : ""}): waiting to be read`;
+      const btns = e.state === "ready"
+        ? (off || needSignin ? "" : `<button class="btn small" data-q="sync">Upload now</button>`)
+        : `<button class="btn small primary" data-q="open:${e.id}">${off ? "Open" : "Read now"}</button>`;
+      return `<div class="outbox-row"><span class="small">${label}${e.error ? `<br><span class="muted">Last try: ${esc(e.error)}</span>` : ""}</span>
+        <span class="btns">${btns}<button class="btn small" data-q="del:${e.id}">Remove</button></span></div>`;
+    }).join("")}`;
+}
+
+$("outbox").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-q]"); if (!b) return;
+  const [act, id] = b.dataset.q.split(":");
+  if (act === "signin") return G.signIn(G.links().email || "");
+  if (act === "sync") return syncQueue();
+  const e = (await queueAll()).find((x) => x.id === id); if (!e) return renderOutbox();
+  if (act === "del") {
+    if (!window.confirm("Remove this receipt from this device? It has NOT been uploaded, so it will be lost.")) return;
+    await queueDelete(id); return renderOutbox();
+  }
+  if (act === "open") {
+    // Move it back to being the receipt you're working on, then read it (or fill it in).
+    draft = { ...e.draft, step: "capture" };
+    await saveDraft(draft);
+    await queueDelete(id);
+    renderCapture();
+  }
+});
+
+// Uploads every finished receipt kept on this device. Runs on start, when the internet comes
+// back, and when you return to the app. Rows from all devices simply add to the one Sheet,
+// so nothing has to be merged by hand.
+async function syncQueue() {
+  if (DEMO || syncing || !online() || !G.isSetUp()) return;
+  syncing = true; // set before any await, so two triggers at once can never upload the same receipt twice
+  let done = 0;
+  try {
+    const ready = (await queueAll()).filter((e) => e.state === "ready");
+    if (!ready.length) { needSignin = false; return; }
+    if (G.minutesLeft() < 3) { needSignin = true; return; }
+    needSignin = false;
+    if (!$("screen-home").hidden) renderOutbox();
+    for (const e of ready) {
+      try {
+        await uploadReceipt(e.draft, () => queuePut(e), false);
+        await queueDelete(e.id); done++;
+      } catch (err) {
+        if (err instanceof G.AuthError) { needSignin = true; break; }
+        if (err instanceof G.OfflineError) break;
+        e.error = err.message || String(err); await queuePut(e).catch(() => {});
+      }
+    }
+  } finally {
+    syncing = false;
+    if (done) toast(`Uploaded ${done} receipt(s) that were saved on this device.`);
+    if (!$("screen-home").hidden) { renderOutbox(); if (done) refreshLists(); }
+  }
+}
+
+window.addEventListener("online", () => { updateNetUi(); if (!$("screen-home").hidden) { renderOutbox(); refreshLists(); } syncQueue(); });
+window.addEventListener("offline", () => { updateNetUi(); if (!$("screen-home").hidden) { renderOutbox(); refreshLists(); } });
 
 // ---------- Settings ----------
 
@@ -425,7 +575,7 @@ $("settingsBtn").onclick = openSettings;
 $("backBtn").onclick = goHome;
 $("saveSettingsBtn").onclick = async () => {
   const s = { job: $("sJob").value.trim(), business: $("sBusiness").value.trim(), reimbursed: $("sReimbursed").value.trim(), gst: $("sGst").checked, people: $("sPeople").value.trim() };
-  try { busy("Saving…"); await G.saveSettings(s); settings = s; idle(); toast("Saved for all your devices."); openSettings(); }
+  try { busy("Saving…"); await G.saveSettings(s); settings = s; cacheSettings(s); idle(); toast("Saved for all your devices."); openSettings(); }
   catch (e) { handleError(e); }
 };
 $("saveDeviceBtn").onclick = () => {
@@ -441,18 +591,33 @@ $("signoutBtn").onclick = () => { G.signOut(); localStorage.removeItem("tr.devic
 async function start() {
   if (DEMO) { $("demoBadge").hidden = false; document.title = "Tax Receipts (demo)"; }
   if ("serviceWorker" in navigator && !DEMO) navigator.serviceWorker.register("sw.js").catch(() => {});
+  keepStorage();
+  updateNetUi();
   const r = G.handleRedirect();
   if (r?.error) return showSignin(r.error === "access_denied" ? "Sign-in was cancelled." : "Sign-in failed (" + r.error + "). Please try again.");
-  if (G.minutesLeft() < 2) return showSignin();
+  // Offline (or sign-in run out while offline): still open, so receipts can be captured and kept.
+  const canWorkOffline = !DEMO && G.isSetUp();
+  if (G.minutesLeft() < 2 && !(canWorkOffline && !online())) return showSignin();
   try {
-    busy("Opening your records…");
-    await G.init();
-    settings = await G.loadSettings();
+    if (online()) {
+      busy("Opening your records…");
+      await G.init();
+      settings = await G.loadSettings();
+      cacheSettings(settings);
+      idle();
+    } else {
+      settings = cachedSettings();
+    }
+  } catch (e) {
     idle();
-    draft = await loadDraft();
-    if (draft?.step === "review" && draft.review) { renderReview(); toast("Your unsaved receipt is back. Check it and tap Save."); }
-    else if (draft?.photos?.length) renderCapture();
-    else { draft = null; goHome(); }
-  } catch (e) { handleError(e); }
+    if (!(e instanceof G.OfflineError && canWorkOffline)) return handleError(e);
+    settings = cachedSettings();
+    updateNetUi();
+  }
+  draft = await loadDraft();
+  if (draft?.step === "review" && draft.review) { renderReview(); toast("Your unsaved receipt is back. Check it and tap Save."); }
+  else if (draft?.photos?.length) renderCapture();
+  else { draft = null; goHome(); }
+  syncQueue();
 }
 start();

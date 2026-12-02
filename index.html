@@ -22,6 +22,7 @@
     <button class="icon-btn" id="backBtn" hidden aria-label="Back">‹</button>
     <h1>Tax Receipts</h1>
     <span class="demo-badge" id="demoBadge" hidden>DEMO</span>
+    <span class="offline-badge" id="offlineBadge" hidden>OFFLINE</span>
     <button class="icon-btn" id="settingsBtn" hidden aria-label="Settings">⚙</button>
   </header>
 
@@ -46,6 +47,7 @@
         <input type="file" id="fileInput" accept="image/*" multiple hidden>
         <button class="btn big" id="manualBtn">✍ Add without a photo</button>
       </div>
+      <div id="outbox" class="card warn" hidden></div>
       <div id="setupNudge" class="card warn" hidden></div>
       <div class="card">
         <div class="row-between"><h2>This financial year</h2><button class="btn small" id="refreshBtn">↻ Refresh</button></div>
@@ -70,6 +72,7 @@
       <div class="card">
         <h2>Photos of this receipt</h2>
         <p class="small muted">Long receipt? Add a photo for each part. They are saved together as one PDF.</p>
+        <p class="small" id="captureOffline" hidden>📴 You're offline. Tap <b>Save for later</b>: the photo stays on this device and the AI reads it when you're back online. Or fill in the items yourself now.</p>
         <div id="thumbs" class="thumbs"></div>
         <div class="link-row">
           <label class="btn" for="cameraInput2">📷 Add another page</label>
@@ -84,6 +87,7 @@
       </div>
       <div class="sticky-actions">
         <button class="btn" id="cancelCapture">Cancel</button>
+        <button class="btn" id="laterBtn">Save for later</button>
         <button class="btn primary" id="readBtn">Read receipt ›</button>
       </div>
     </section>

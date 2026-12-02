@@ -25,7 +25,8 @@ Google Drive, and adds a row per item to one live Google Sheet with a link to th
    at any time for a real Excel file for your accountant; a copy is also saved in the Drive folder.
 2. **It is a web app you install, not an App Store app.** This is the only approach that runs the
    same code on Windows, iPhone and Android for free. It installs with its own icon and opens in its
-   own window. It needs internet to read and save receipts.
+   own window. **It works offline:** take photos and save receipts with no signal, and they upload by
+   themselves when you're back online (see Part 5). The AI reading itself needs internet.
 3. **Google sign-in lasts one hour.** After that the app asks you to tap "Sign in with Google" again
    (one tap, no password if you are signed in to Google). Anything you were working on is kept.
    This is the price of not running a server that holds your passwords.
@@ -156,6 +157,16 @@ Open this address on each device: **https://wccoetzee.github.io/tax-receipts/**
    - Fix the category or claim % if needed.
 5. Tap **Save to Google Sheet**. The PDF goes to `Tax Receipts/Receipts/FY2026-27/` and each item becomes a row.
 
+**No internet (on site, in a lift, flight mode)?** The app still opens and shows a grey **OFFLINE** badge.
+- Take the photo, then tap **Save for later**. When you're back online, tap **Read now** on the home screen
+  and carry on from step 3. Or tap **Fill in by hand** and **Save** straight away.
+- Everything saved offline is listed under **Saved on this device** on the home screen, and uploads by itself
+  when the internet comes back (or tap **Upload now**). If Google sign-in has run out, tap **Sign in to upload**.
+- Each device uploads its own receipts. They all add rows to the same Sheet, so nothing needs merging by hand,
+  and a receipt is never added twice even if the connection drops halfway.
+- Saved receipts live only on that device until they upload, so don't sign out or clear the browser data
+  while the list isn't empty. The app must have been opened online once on that device first.
+
 Changed your mind later? Edit the **Category** (it's a dropdown) or **Claim %** straight in the Google Sheet on any
 device. The Bucket, Tax return label and Claimable $ columns update by themselves.
 
@@ -183,4 +194,5 @@ device. The Bucket, Tax return label and Claimable $ columns update by themselve
 | "The Claude API key was rejected" | Paste the key again in Settings. Check it is active in the Anthropic Console. |
 | "Spend limit was reached" | Raise the limit or buy credit in the Anthropic Console, or pick a cheaper model in Settings. |
 | The app looks old after an update | Close the app fully and open it again while online. |
+| I want the records inside my own Drive folder | In Google Drive, drag the **Tax Receipts** folder into your folder. The app finds its files by a hidden tag, not by location, so it keeps working. Don't rename or re-create it. |
 | Two "Tax Records" sheets appeared | Two devices signed in for the very first time at the same moment. Keep the one with data, move the other to the Drive bin, then sign out and in on each device. |

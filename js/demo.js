@@ -4,6 +4,9 @@
 import { HEADERS, buildRow } from "./google.js";
 export { HEADERS, buildRow };
 export class AuthError extends Error {}
+export class OfflineError extends Error {}
+export function isSetUp() { return true; }
+export async function hasReceipt(id) { return state().rows.some((r) => r[16] === id); }
 
 const K = "tr.demo";
 const state = () => JSON.parse(localStorage.getItem(K) || '{"signedIn":false,"rows":[],"settings":{"job":"Electrician (employee)","gst":false,"business":"Small web design side business","reimbursed":"","people":"Me, Partner"}}');
